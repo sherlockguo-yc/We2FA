@@ -1,0 +1,7 @@
+node_modules/
+data/
+pkg/
+*.tar.gz
+*.log
+.env
+.DS_Store

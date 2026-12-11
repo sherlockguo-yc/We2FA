@@ -1,0 +1,116 @@
+name: Build & Deploy
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - 'README.md'
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      # R2 上传用 GitHub OIDC 换临时令牌，仓库内零 Secret
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+
+      # 与部署服务器用同一个大版本。
+      # 不开 cache: npm —— 零第三方依赖，没有 lock 文件，setup-node 的 npm 缓存会直接报错。
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '20'
+
+      # 零第三方依赖：没有 package-lock.json，也不跑 npm ci
+      - run: npm test
+
+      - name: Get version
+        id: ver
+        run: echo "sha=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+
+      # 产物只含运行时文件。data/ 与 .env 永不进包 —— 密钥只存在于部署服务器。
+      - name: Package
+        run: |
+          set -euo pipefail
+          mkdir -p pkg
+          cp -r server public package.json pkg/
+          cp scripts/restart-server.sh pkg/restart.sh
+          chmod +x pkg/restart.sh
+          # deploy-agent 会比对包内 .version 与 Release tag，不一致直接判失败
+          echo "${{ steps.ver.outputs.sha }}" > pkg/.version
+          tar -czf we2fa.tar.gz -C pkg .
+          echo "产物 $(du -h we2fa.tar.gz | cut -f1)"
+
+          # 先落盘再逐条检查：pipefail 下 `tar | grep -q` 在 grep 提前退出时会因 SIGPIPE 误判失败
+          tar -tzf we2fa.tar.gz > manifest.txt
+          grep -qx './server/index.js' manifest.txt
+          grep -qx './server/totp.js' manifest.txt
+          grep -qx './public/index.html' manifest.txt
+          grep -qx './public/app.js' manifest.txt
+          grep -qx './public/style.css' manifest.txt
+          grep -qx './restart.sh' manifest.txt
+          grep -qx './.version' manifest.txt
+          # 密钥文件绝不能进产物
+          if grep -qE '(^|/)(data|\.env)(/|$)' manifest.txt; then
+            echo "产物不应包含 data/ 或 .env"; exit 1
+          fi
+
+      - name: Upload Release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ steps.ver.outputs.sha }}
+          name: ${{ steps.ver.outputs.sha }}
+          body: 'Auto build ${{ steps.ver.outputs.sha }}'
+          files: we2fa.tar.gz
+          prerelease: true
+
+      # ╔══════════════════════════════════════════════════════════════╗
+      # ║ 以下三处是「部署参数」，请替换成你自己的基础设施：              ║
+      # ║  1. r2-upload 的 uses  → 你的产物上传 Action                    ║
+      # ║  2. Verify artifact 的 url → 你的产物 CDN 域名                  ║
+      # ║  3. Notify 的 URL → 你的部署 webhook 地址                       ║
+      # ║ 保留这些值仅为让 workflow 可直接运行，公开仓库中它们并非秘密。  ║
+      # ╚══════════════════════════════════════════════════════════════╝
+
+      - name: Upload to R2
+        uses: sherlockguo-yc/deploy-tools/r2-upload@v1
+        with:
+          artifact: we2fa.tar.gz
+          sha: ${{ steps.ver.outputs.sha }}
+
+      # 仓库为 private 时，部署脚本下载产物不带鉴权，GitHub Release 对 private 返回 404，
+      # 所以 CDN 是唯一下载通道。共享 Action 恒返回 0（失败只告警），不验证就会静默回退到
+      # 必然失败的 GitHub 通道，表现为「部署一直重试下载」。这里显式确认产物真的在 CDN 上。
+      # 仓库为 public 时这一步同样无害，且能提前发现上传失败。
+      - name: Verify artifact
+        run: |
+          set -euo pipefail
+          url="https://dl.sherlockguo.com/we2fa/${{ steps.ver.outputs.sha }}/we2fa.tar.gz"
+          # CDN 会缓存 404：必须带随机查询串回源，否则探测过一次后会一直读到缓存的 404
+          for attempt in 1 2 3 4 5 6; do
+            code=$(curl -sI -o /dev/null -w '%{http_code}' --max-time 15 "$url?probe=$RANDOM" || echo 000)
+            if [ "$code" = "200" ]; then
+              echo "✓ 产物就绪（第 ${attempt} 次探测）"
+              exit 0
+            fi
+            echo "第 ${attempt} 次探测：HTTP ${code}，等待重试"
+            sleep 5
+          done
+          echo "✗ 产物不存在：private 仓库没有 GitHub 兜底通道，部署必然失败"
+          exit 1
+
+      - name: Notify deploy server
+        continue-on-error: true
+        run: |
+          sleep 20
+          curl -sS -X POST https://wemusic.sherlockguo.com/deploy \
+            -H "Content-Type: application/json" \
+            -d "{\"project\":\"we2fa\",\"version\":\"${{ steps.ver.outputs.sha }}\"}" \
+            --max-time 10 --connect-timeout 5 || true
