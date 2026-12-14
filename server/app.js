@@ -24,13 +24,20 @@ const PUBLIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..',
 const STATIC_FILES = new Map([
   ['/', { file: 'index.html', type: 'text/html; charset=utf-8' }],
   ['/app.js', { file: 'app.js', type: 'text/javascript; charset=utf-8' }],
-  ['/style.css', { file: 'style.css', type: 'text/css; charset=utf-8' }]
+  ['/style.css', { file: 'style.css', type: 'text/css; charset=utf-8' }],
+  // 图标：SVG 用于标签页，PNG 用于 iOS 主屏幕与 PWA，ico 兜底老浏览器
+  ['/icons/icon.svg', { file: 'icons/icon.svg', type: 'image/svg+xml' }],
+  ['/icons/icon-180.png', { file: 'icons/icon-180.png', type: 'image/png' }],
+  ['/icons/icon-192.png', { file: 'icons/icon-192.png', type: 'image/png' }],
+  ['/icons/icon-512.png', { file: 'icons/icon-512.png', type: 'image/png' }],
+  ['/favicon.ico', { file: 'icons/favicon.ico', type: 'image/x-icon' }],
+  ['/manifest.webmanifest', { file: 'manifest.webmanifest', type: 'application/manifest+json; charset=utf-8' }]
 ]);
 
 // 全部响应都带的安全头。CSP 不允许内联脚本与样式，也不允许任何外部资源。
 const SECURITY_HEADERS = {
   'Content-Security-Policy':
-    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; manifest-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
   'X-Content-Type-Options': 'nosniff',
   'X-Frame-Options': 'DENY',
   'Referrer-Policy': 'no-referrer',

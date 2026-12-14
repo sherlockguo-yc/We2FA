@@ -55,6 +55,12 @@ jobs:
           grep -qx './public/index.html' manifest.txt
           grep -qx './public/app.js' manifest.txt
           grep -qx './public/style.css' manifest.txt
+          grep -qx './public/manifest.webmanifest' manifest.txt
+          grep -qx './public/icons/icon.svg' manifest.txt
+          grep -qx './public/icons/icon-180.png' manifest.txt
+          grep -qx './public/icons/icon-192.png' manifest.txt
+          grep -qx './public/icons/icon-512.png' manifest.txt
+          grep -qx './public/icons/favicon.ico' manifest.txt
           grep -qx './restart.sh' manifest.txt
           grep -qx './.version' manifest.txt
           # 密钥文件绝不能进产物
