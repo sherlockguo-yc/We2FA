@@ -42,8 +42,18 @@ export const TOTP_DEFAULTS = { digits: 6, period: 30, algorithm: 'SHA1' };
 export const ALLOWED_DIGITS = [6, 7, 8];
 export const ALLOWED_PERIODS = [15, 30, 60];
 export const ALLOWED_ALGORITHMS = ['SHA1', 'SHA256', 'SHA512'];
-// 解码后的密钥至少 16 字节（128 bit），短于此的密钥不安全。
-export const MIN_SECRET_BYTES = 16;
+
+// 密钥长度分两档，含义不同：
+//
+// MIN_SECRET_BYTES —— 硬门槛，低于此一律拒绝。
+//   10 字节（80 bit）对应 16 个 base32 字符，这正是 GitHub 实际签发的长度。
+//   密钥由服务商生成、用户无从选择，若按 RFC 的 128 bit 设门槛，GitHub 2FA 将完全无法录入。
+//   10 字节仍远超暴力破解的现实可行范围（2^80），且配合登录限速与主密码加密存储。
+//
+// RFC_MIN_SECRET_BYTES —— RFC 4226 R6 的 MUST 下限（128 bit）。
+//   低于此值不是错误（很多真实服务如此），但应在界面上提示用户。
+export const MIN_SECRET_BYTES = 10;
+export const RFC_MIN_SECRET_BYTES = 16;
 
 export const MAX_LABEL_LENGTH = 64;
 export const MAX_ACCOUNTS = 200;

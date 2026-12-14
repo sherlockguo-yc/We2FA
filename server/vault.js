@@ -10,7 +10,7 @@ import {
   VAULT_FILE
 } from './config.js';
 import { checkVerifier, decrypt, deriveKey, encrypt, makeVerifier, newId, newSalt } from './crypto.js';
-import { TotpError, decodeBase32, normalizeTotpOptions, remainingSeconds, totp } from './totp.js';
+import { TotpError, decodeBase32, normalizeBase32, normalizeTotpOptions, remainingSeconds, totp } from './totp.js';
 
 export class VaultError extends Error {
   constructor(message, code = 'VAULT_ERROR', status = 400) {
@@ -138,7 +138,13 @@ export class Vault {
       throw new VaultError(err.message, 'BAD_SECRET', 400);
     }
     if (secretBuf.length < MIN_SECRET_BYTES) {
-      throw new VaultError(`密钥太短：至少需要 ${MIN_SECRET_BYTES} 字节`, 'BAD_SECRET', 400);
+      // 用字符数表述：用户看到的是 base32 字符，字节数需要换算，容易造成困惑
+      const minChars = Math.ceil((MIN_SECRET_BYTES * 8) / 5);
+      throw new VaultError(
+        `密钥太短：至少需要 ${minChars} 个字符（当前 ${normalizeBase32(input.secret).length} 个）`,
+        'BAD_SECRET',
+        400
+      );
     }
 
     let options;

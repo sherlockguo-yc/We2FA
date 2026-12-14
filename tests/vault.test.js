@@ -88,9 +88,37 @@ test('addAccount 校验：名称必填、密钥合法、密钥长度', async () 
 
   await assert.rejects(() => vault.addAccount(key, { label: '  ', secret: SECRET }), (e) => e.code === 'BAD_LABEL');
   await assert.rejects(() => vault.addAccount(key, { label: 'X', secret: 'not-base32-0189!' }), (e) => e.code === 'BAD_SECRET');
+  // 8 字符 = 5 字节，低于 10 字节硬门槛
   await assert.rejects(() => vault.addAccount(key, { label: 'X', secret: 'JBSWY3DP' }), (e) => e.code === 'BAD_SECRET');
   await assert.rejects(() => vault.addAccount(key, { label: 'X', secret: SECRET, digits: 5 }), (e) => e.code === 'BAD_OPTIONS');
   await assert.rejects(() => vault.addAccount(key, { label: 'X', secret: SECRET, period: 45 }), (e) => e.code === 'BAD_OPTIONS');
+});
+
+// 回归测试：GitHub 实际签发的 setup key 是 16 个 base32 字符 = 10 字节 = 80 bit，
+// 低于 RFC 4226 R6 的 128 bit 下限。早期版本按 RFC 设门槛，导致 GitHub 2FA 完全无法录入。
+// 密钥由服务商生成、用户无从选择，因此 10 字节必须被接受。
+test('GitHub 真实长度的密钥（16 字符 / 80 bit）可以录入并正常算码', async () => {
+  const key = await vault.initialize(PASSWORD);
+  const githubKey = 'JG5DLGXXDC7QMY7H';
+  assert.equal(decodeBase32(githubKey).length, 10, '前提：16 字符应解码为 10 字节');
+
+  const id = await vault.addAccount(key, { label: 'GitHub', secret: githubKey });
+  assert.match(id, /^[0-9a-f]{32}$/);
+
+  const now = 1_700_000_000_000;
+  const view = vault.view(key, now);
+  assert.equal(view.accounts.length, 1);
+  assert.equal(view.accounts[0].unavailable, false);
+  assert.equal(view.accounts[0].code, totp(decodeBase32(githubKey), now));
+  assert.equal(view.accounts[0].code.length, 6);
+});
+
+test('错误提示用字符数表述，并给出当前实际字符数', async () => {
+  const key = await vault.initialize(PASSWORD);
+  const err = await vault.addAccount(key, { label: 'X', secret: 'JBSWY3DP' }).catch((e) => e);
+  assert.equal(err.code, 'BAD_SECRET');
+  assert.match(err.message, /至少需要 16 个字符/, '应说明所需的字符数');
+  assert.match(err.message, /当前 8 个/, '应给出当前字符数');
 });
 
 test('addAccount 接受带空格/小写的密钥，并归一化参数', async () => {
