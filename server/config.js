@@ -20,11 +20,29 @@ export const MAX_CONCURRENT_KDF = 2;
 export const VERIFIER_PLAINTEXT = 'we2fa-vault-v1';
 
 // ── 会话 ──────────────────────────────────────────────────────────────
-export const SESSION_IDLE_MS = 60 * 60 * 1000;
-export const SESSION_MAX_MS = 12 * 60 * 60 * 1000;
+// 空闲 30 天 / 绝对 90 天：取码是低频操作（几天一次），1 小时的空闲窗口等于每次都要
+// 重新输主密码。绝对上限仍然存在 —— 会话不是永久的。
+export const SESSION_IDLE_MS = 30 * 24 * 60 * 60 * 1000;
+export const SESSION_MAX_MS = 90 * 24 * 60 * 60 * 1000;
 export const SESSION_COOKIE = '__Host-we2fa_sid';
+// Cookie 自身也要有寿命，否则它是「浏览器会话级」的：关掉浏览器、手机杀后台就丢，
+// 服务端会话还在也白搭。取空闲窗口，登录后每次已认证请求都会重发 Cookie 续期。
+export const SESSION_COOKIE_MAX_AGE = Math.floor(SESSION_IDLE_MS / 1000);
 export const CSRF_HEADER = 'x-requested-with';
 export const CSRF_VALUE = 'we2fa';
+
+// ── 会话落盘 ──────────────────────────────────────────────────────────
+// 会话跨进程重启保留：部署、崩溃自愈都不再打断已登录的用户。
+// 代价是安全前提变了 —— 能读到 data/session-key 与 data/sessions.json 的人，
+// 可以在不知道主密码的情况下解开 vault。这是产品取舍：便利性换掉了
+// 「主密钥只在内存」这条保证，磁盘失窃的爆炸半径从「拿到密文」扩大到「拿到明文」。
+export const SESSION_FILE = 'sessions.json';
+export const SESSION_KEY_FILE = 'session-key';
+// 续期不必每次请求都写盘：前端每 30 秒拉一次码，落盘粒度 5 分钟足够，
+// 崩溃时最多丢失几分钟的 lastSeenAt，对 30 天的空闲窗口没有影响。
+export const SESSION_FLUSH_INTERVAL_MS = 5 * 60 * 1000;
+// 落盘后文件会随登录次数增长；超出上限时淘汰最久未活动的会话。
+export const MAX_SESSIONS = 20;
 
 // ── 登录限速 ──────────────────────────────────────────────────────────
 // 失败次数达到阈值即锁定；阈值越高锁得越久（阶梯式退避）。

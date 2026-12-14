@@ -11,10 +11,11 @@ import {
   INIT_TOKEN_FILE,
   MAX_BODY_BYTES,
   MIN_PASSWORD_LENGTH,
-  SESSION_COOKIE
+  SESSION_COOKIE,
+  SESSION_COOKIE_MAX_AGE
 } from './config.js';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { CryptoError } from './crypto.js';
+import { checkVerifier, CryptoError } from './crypto.js';
 import { RateLimiter } from './ratelimit.js';
 import { SessionStore } from './session.js';
 import { Vault, VaultError } from './vault.js';
@@ -50,13 +51,29 @@ export class App {
     this.dataDir = dataDir;
     this.now = now;
     this.vault = new Vault(dataDir);
-    this.sessions = new SessionStore();
+    this.sessions = new SessionStore(dataDir);
     this.limiter = new RateLimiter(dataDir);
   }
 
   async init() {
     await this.vault.load();
     await this.limiter.load();
+    await this.sessions.load();
+    this.#dropStaleSessions();
+  }
+
+  /**
+   * 恢复出来的会话必须仍能解开当前 vault：vault 被重新初始化（主密码换过）之后，
+   * 旧会话持有的派生密钥已经作废，留着只会让界面显示一串「密钥不可用」。
+   * 丢弃后立即落盘，避免下一次重启又把它们捞回来。
+   */
+  #dropStaleSessions() {
+    if (!this.vault.initialized) {
+      if (this.sessions.prune(() => false) > 0) void this.sessions.persist();
+      return;
+    }
+    const verifier = this.vault.data.verifier;
+    if (this.sessions.prune((key) => checkVerifier(key, verifier)) > 0) void this.sessions.persist();
   }
 
   /** 首次启动时生成初始化令牌：没有它就无法抢先初始化 vault。 */
@@ -140,9 +157,15 @@ export class App {
     return null;
   }
 
-  #requireSession(req) {
-    const s = this.sessions.get(this.#sessionId(req), this.now());
+  /**
+   * 取会话，失败抛 401。成功时重发 Cookie 把浏览器侧的寿命续到空闲窗口：
+   * 不续期的话 Cookie 会在登录后固定 30 天到期，哪怕用户每天都用。
+   */
+  #requireSession(req, res) {
+    const id = this.#sessionId(req);
+    const s = this.sessions.get(id, this.now());
     if (!s) throw new HttpError(401, '会话已过期，请重新登录');
+    res.setHeader('Set-Cookie', this.#cookieHeader(id, SESSION_COOKIE_MAX_AGE));
     return s;
   }
 
@@ -245,7 +268,8 @@ export class App {
 
     if (pathname === '/api/logout' && method === 'POST') {
       this.#assertCsrf(req);
-      this.sessions.destroy(this.#sessionId(req));
+      // 先落盘再回响应：登出的意图必须立刻生效，不能等下一次定时刷盘
+      if (this.sessions.destroy(this.#sessionId(req))) await this.sessions.persist();
       res.setHeader('Set-Cookie', this.#cookieHeader('', 0));
       this.#sendJson(res, 200, { ok: true });
       return 200;
@@ -253,14 +277,14 @@ export class App {
 
     if (pathname === '/api/accounts') {
       if (method === 'GET') {
-        const session = this.#requireSession(req);
+        const session = this.#requireSession(req, res);
         const view = this.vault.view(session.key, this.now());
         this.#sendJson(res, 200, view);
         return 200;
       }
       if (method === 'POST') {
         this.#assertCsrf(req);
-        const session = this.#requireSession(req);
+        const session = this.#requireSession(req, res);
         const body = await this.#readJson(req);
         const id = await this.vault.addAccount(session.key, body);
         const view = this.vault.view(session.key, this.now());
@@ -275,7 +299,7 @@ export class App {
       const id = accountMatch[1];
       if (method === 'PATCH') {
         this.#assertCsrf(req);
-        const session = this.#requireSession(req);
+        const session = this.#requireSession(req, res);
         const body = await this.#readJson(req);
         await this.vault.updateAccount(session.key, id, body);
         this.#sendJson(res, 200, { id });
@@ -283,7 +307,7 @@ export class App {
       }
       if (method === 'DELETE') {
         this.#assertCsrf(req);
-        const session = this.#requireSession(req);
+        const session = this.#requireSession(req, res);
         await this.vault.removeAccount(session.key, id);
         this.#sendJson(res, 200, { ok: true });
         return 200;
@@ -312,7 +336,8 @@ export class App {
     await fs.rm(path.join(this.dataDir, INIT_TOKEN_FILE), { force: true });
 
     const { id } = this.sessions.create(key, this.now());
-    res.setHeader('Set-Cookie', this.#cookieHeader(id));
+    await this.sessions.persist();
+    res.setHeader('Set-Cookie', this.#cookieHeader(id, SESSION_COOKIE_MAX_AGE));
     this.#sendJson(res, 201, { ok: true });
     return 201;
   }
@@ -357,7 +382,8 @@ export class App {
 
     await this.limiter.recordSuccess(ip, this.now());
     const { id } = this.sessions.create(key, this.now());
-    res.setHeader('Set-Cookie', this.#cookieHeader(id));
+    await this.sessions.persist();
+    res.setHeader('Set-Cookie', this.#cookieHeader(id, SESSION_COOKIE_MAX_AGE));
     this.#sendJson(res, 200, { ok: true });
     return 200;
   }

@@ -1,7 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { promises as fs } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { SessionStore } from '../server/session.js';
-import { SESSION_IDLE_MS, SESSION_MAX_MS } from '../server/config.js';
+import { MAX_SESSIONS, SESSION_IDLE_MS, SESSION_MAX_MS } from '../server/config.js';
+
+async function tmpDir() {
+  return fs.mkdtemp(path.join(os.tmpdir(), 'we2fa-session-'));
+}
 
 test('create 后 get 能取回同一个 key', () => {
   const store = new SessionStore();
@@ -82,4 +89,123 @@ test('create 时自动 sweep，避免过期会话无限堆积', () => {
   assert.equal(store.size, 1);
   store.create(Buffer.alloc(32), 1000 + SESSION_MAX_MS + 1);
   assert.equal(store.size, 1, '旧会话应已被清理');
+});
+
+// ── 落盘 ────────────────────────────────────────────────────────────
+
+test('落盘后重新加载，同一个 Cookie 仍能取回同一个 key', async () => {
+  const dir = await tmpDir();
+  try {
+    const key = Buffer.alloc(32, 7);
+    const a = new SessionStore(dir);
+    await a.load();
+    const { id } = a.create(key, Date.now());
+    await a.persist();
+
+    const b = new SessionStore(dir);
+    await b.load();
+    const restored = b.get(id, Date.now());
+    assert.ok(restored, '重启后应恢复会话');
+    assert.deepEqual(restored.key, key);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('未传 dataDir 时不落盘', async () => {
+  const store = new SessionStore();
+  assert.equal(store.persisted, false);
+  store.create(Buffer.alloc(32), 1000);
+  await store.persist(); // 不应抛错，也不应写任何文件
+  assert.equal(store.size, 1);
+});
+
+test('落盘文件损坏时丢弃全部会话，但不影响服务启动', async () => {
+  const dir = await tmpDir();
+  try {
+    const a = new SessionStore(dir);
+    await a.load();
+    a.create(Buffer.alloc(32, 1), Date.now());
+    await a.persist();
+    await fs.writeFile(path.join(dir, 'sessions.json'), '{ not json', 'utf8');
+
+    const b = new SessionStore(dir);
+    await b.load();
+    assert.equal(b.size, 0);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('包装密钥被替换后，旧会话解不开即全部丢弃', async () => {
+  const dir = await tmpDir();
+  try {
+    const a = new SessionStore(dir);
+    await a.load();
+    const { id } = a.create(Buffer.alloc(32, 1), Date.now());
+    await a.persist();
+    // 换一把新的包装密钥
+    await fs.writeFile(path.join(dir, 'session-key'), Buffer.alloc(32, 9).toString('base64'), 'utf8');
+
+    const b = new SessionStore(dir);
+    await b.load();
+    assert.equal(b.get(id, Date.now()), null, '旧密钥加密的会话不应被恢复');
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('落盘时过期会话不写入磁盘', async () => {
+  const dir = await tmpDir();
+  try {
+    const a = new SessionStore(dir);
+    await a.load();
+    a.create(Buffer.alloc(32), Date.now() - SESSION_MAX_MS - 1000);
+    await a.persist();
+
+    const raw = JSON.parse(await fs.readFile(path.join(dir, 'sessions.json'), 'utf8'));
+    assert.equal(raw.sessions.length, 0, '过期会话不应落盘');
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('会话数超过上限时淘汰最久未活动的会话', async () => {
+  const dir = await tmpDir();
+  try {
+    const store = new SessionStore(dir);
+    await store.load();
+    const now = Date.now();
+    const ids = [];
+    for (let i = 0; i < MAX_SESSIONS + 3; i += 1) {
+      ids.push(store.create(Buffer.alloc(32, i), now + i).id);
+    }
+    assert.equal(store.size, MAX_SESSIONS);
+    // 最早的 3 个应被淘汰
+    for (const id of ids.slice(0, 3)) {
+      assert.equal(store.get(id, now + 100), null);
+    }
+    assert.ok(store.get(ids[ids.length - 1], now + 100), '最新会话应保留');
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('prune 按判定剔除会话并标记待写', async () => {
+  const dir = await tmpDir();
+  try {
+    const store = new SessionStore(dir);
+    await store.load();
+    store.create(Buffer.alloc(32, 1), Date.now());
+    store.create(Buffer.alloc(32, 2), Date.now());
+    assert.equal(store.prune((key) => key[0] === 2), 1);
+    assert.equal(store.size, 1);
+    await store.persist();
+
+    const reloaded = new SessionStore(dir);
+    await reloaded.load();
+    assert.equal(reloaded.size, 1, '被剔除的会话不应在重启后复活');
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
 });

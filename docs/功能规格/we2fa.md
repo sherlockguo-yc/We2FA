@@ -17,7 +17,7 @@
 | `server/totp.js` | base32 编解码（RFC 4648）、HOTP（RFC 4226）、TOTP（RFC 6238） |
 | `server/crypto.js` | scrypt 密钥派生、AES-256-GCM 加解密、verifier、并发上限 |
 | `server/vault.js` | vault 读写、条目 CRUD、原子落盘、生成前端视图 |
-| `server/session.js` | 内存态会话：创建 / 续期 / 销毁 / 过期清理 |
+| `server/session.js` | 会话：内存 Map + 落盘（创建 / 续期 / 销毁 / 过期清理 / 读盘恢复） |
 | `server/ratelimit.js` | 按 IP 的登录限速，状态落盘 |
 | `server/app.js` | HTTP 路由、Cookie、CSRF 校验、安全响应头 |
 | `server/index.js` | 入口：初始化、启动监听、打印初始化令牌、优雅退出 |
@@ -32,6 +32,8 @@
 |---|---|---|
 | `vault.json` | KDF 参数、verifier、条目列表（密钥为密文） | 600 |
 | `auth-state.json` | 各 IP 的失败次数与锁定到期时间 | 600 |
+| `sessions.json` | 落盘会话：会话 id 的 SHA-256 + 包装后的主密钥 + 时间戳 | 600 |
+| `session-key` | 32 字节随机包装密钥（base64），用于加密 `sessions.json` 中的主密钥 | 600 |
 | `init-token` | 首次初始化令牌，初始化成功后删除 | 600 |
 
 vault 结构：
@@ -60,7 +62,12 @@ vault 结构：
 主密钥 --> HMAC-SHA1(secret, counter) --> 6 位码
 ```
 
-- 主密钥只在内存，存在于会话对象中；**会话只存在于内存**，进程重启即全部失效
+- 主密钥存在于会话对象中；**会话落盘**（`data/sessions.json`），部署重启不再打断已登录用户
+- 落盘方式：主密钥用 `data/session-key` 这把本机随机包装密钥做 AES-256-GCM 包裹后写入；
+  磁盘上只存会话 id 的 SHA-256，不存 Cookie 原值
+- 安全边界：能同时读到 `session-key` 与 `sessions.json` 的人，可以在不知道主密码的情况下解开 vault。
+  这是为便利性做的显式取舍 —— 磁盘失窃的代价从「拿到密文」扩大到「拿到明文」
+- 恢复会话时用 verifier 复核密钥：vault 被重新初始化后，旧会话的密钥作废并被丢弃
 - 主密码经 NFKC 归一化后再派生，避免 macOS / iOS 的 Unicode 组合形式差异导致同一密码派生不出同一密钥
 - scrypt 并发上限 2（单次约 32MiB），超限直接返回 503 而不是排队
 
@@ -85,8 +92,9 @@ vault 结构：
 | 机制 | 实现 |
 |---|---|
 | 密码校验 | scrypt + AES-GCM verifier（无独立密码哈希） |
-| 会话 Cookie | `__Host-we2fa_sid`；`HttpOnly` + `Secure` + `SameSite=Strict` + `Path=/`，无 Domain |
-| 会话时长 | 空闲 60 分钟，绝对 12 小时 |
+| 会话 Cookie | `__Host-we2fa_sid`；`HttpOnly` + `Secure` + `SameSite=Strict` + `Path=/` + `Max-Age=30 天`，无 Domain；已认证请求会重发 Cookie 续期 |
+| 会话时长 | 空闲 30 天，绝对 90 天 |
+| 会话持久化 | 落盘 `data/sessions.json`（主密钥经 `data/session-key` 包裹）；登录/登出立即写盘，续期信息每 5 分钟刷盘，SIGTERM 退出前再刷一次；上限 20 条，超限淘汰最久未活动者 |
 | CSRF | `SameSite=Strict` + 写操作要求 `X-Requested-With: we2fa` + 校验 Origin 与 Host 一致 |
 | CSP | `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; frame-ancestors 'none'` |
 | 其它响应头 | `X-Frame-Options: DENY`、`X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer`、`Cache-Control: no-store` |
@@ -121,15 +129,15 @@ git push main → GitHub Actions（测试 → 打包 → Release → R2 上传 �
 
 ## 测试
 
-`npm test`（Node 20 与 24 均通过），共 84 项：
+`npm test`（Node 20 与 24 均通过），共 95 项：
 
 | 文件 | 覆盖 |
 |---|---|
 | `tests/totp.test.js` | RFC 6238 三算法六时间点、RFC 4226 HOTP、base32 归一化与非法输入、参数校验、周期边界 |
 | `tests/crypto.test.js` | 派生确定性、salt/密码差异、加解密往返、IV 唯一性、篡改检测、verifier、NFKC、并发上限 |
 | `tests/vault.test.js` | 密文落盘、密钥不出返回值、CRUD、损坏隔离、权限、原子写、参数校验 |
-| `tests/session.test.js` | 续期、空闲超时、绝对超时、sweep |
+| `tests/session.test.js` | 续期、空闲超时、绝对超时、sweep、落盘往返、损坏文件、包装密钥轮换、上限淘汰、prune |
 | `tests/ratelimit.test.js` | 阈值、阶梯退避、落盘、IP 隔离、条目上限、损坏回退 |
-| `tests/http.test.js` | 安全头、404、初始化令牌、登录限速、重启后会话失效、CSRF、CRUD、413、日志不泄漏 |
+| `tests/http.test.js` | 安全头、404、初始化令牌、登录限速、重启后会话保留、登出后重启不复活、Cookie 续期、CSRF、CRUD、413、日志不泄漏 |
 
 TOTP 实现另用 Python 独立实现交叉核对过（RFC 6238 全部向量一致）。

@@ -269,7 +269,7 @@ test('限速状态落盘：重启服务后锁定仍生效', async () => {
   }
 });
 
-test('重启服务后会话失效（内存态会话），但数据完好', async () => {
+test('重启服务后会话仍然有效（落盘会话），且数据完好', async () => {
   await start();
   try {
     const cookie = await initAndLogin();
@@ -288,14 +288,59 @@ test('重启服务后会话失效（内存态会话），但数据完好', async
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     base = `http://127.0.0.1:${server.address().port}`;
 
-    const stale = await call('/api/accounts', { cookie });
-    assert.equal(stale.status, 401, '旧会话应失效');
+    // 部署重启不应打断已登录用户：旧 Cookie 直接可用
+    const afterRestart = await call('/api/accounts', { cookie });
+    assert.equal(afterRestart.status, 200, '重启后旧会话应仍然有效');
+    assert.equal(afterRestart.data.accounts.length, 1);
+    assert.equal(afterRestart.data.accounts[0].label, 'GitHub');
+    assert.equal(afterRestart.data.accounts[0].code.length, 6, '恢复的会话必须真能算出码');
+    assert.equal((await call('/api/state', { cookie })).data.unlocked, true);
+  } finally {
+    await stop();
+  }
+});
 
-    const login = await call('/api/login', { method: 'POST', body: { password: PASSWORD } });
-    assert.equal(login.status, 200);
-    const view = await call('/api/accounts', { cookie: cookieOf(login.setCookie) });
-    assert.equal(view.data.accounts.length, 1);
-    assert.equal(view.data.accounts[0].label, 'GitHub');
+test('登出后重启服务，旧 Cookie 依然无效', async () => {
+  await start();
+  try {
+    const cookie = await initAndLogin();
+    const out = await call('/api/logout', { method: 'POST', cookie });
+    assert.equal(out.status, 200);
+    await new Promise((resolve) => server.close(resolve));
+
+    const created = createApp({ dataDir: dir });
+    app = created.app;
+    server = created.server;
+    await app.init();
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    base = `http://127.0.0.1:${server.address().port}`;
+
+    // 登出必须已落盘：否则重启会把已注销的会话捞回来
+    const replay = await call('/api/accounts', { cookie });
+    assert.equal(replay.status, 401, '登出后重启不应复活会话');
+  } finally {
+    await stop();
+  }
+});
+
+test('已认证请求会续期 Cookie，且落盘文件不含 Cookie 原值与明文主密钥', async () => {
+  await start();
+  try {
+    const cookie = await initAndLogin();
+    const res = await call('/api/accounts', { cookie });
+    assert.equal(res.status, 200);
+    assert.ok(res.setCookie && res.setCookie.includes('Max-Age='), '应重发 Cookie 续期');
+    assert.ok(!res.setCookie.includes('Max-Age=0'), '续期不应是清除');
+
+    const rawId = decodeURIComponent(cookie.split('=')[1]);
+    const sessionFile = await fs.readFile(path.join(dir, 'sessions.json'), 'utf8');
+    assert.ok(!sessionFile.includes(rawId), '落盘文件不应含 Cookie 原值');
+    assert.ok(!sessionFile.includes(PASSWORD), '落盘文件不应含主密码');
+
+    const wrapKey = await fs.readFile(path.join(dir, 'session-key'), 'utf8');
+    assert.ok(wrapKey.trim().length > 0, '应存在包装密钥');
+    const stat = await fs.stat(path.join(dir, 'session-key'));
+    assert.equal(stat.mode & 0o777, 0o600, '包装密钥权限应为 600');
   } finally {
     await stop();
   }
