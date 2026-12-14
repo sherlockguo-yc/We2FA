@@ -140,10 +140,15 @@ function createCodeButton(account) {
     return btn;
   }
 
-  // 3 位一组，便于阅读；分组只影响显示，不影响复制出去的原始值
+  // 分两组显示便于阅读，但**两组之间不插入空格字符**：
+  // 间距用 CSS 实现，这样手动选中复制出来的仍是纯 6 位数字（GitHub 不会接受带空格的码）。
   const groupSize = Math.ceil(account.code.length / 2);
-  const display = document.createElement('span');
-  display.textContent = `${account.code.slice(0, groupSize)} ${account.code.slice(groupSize)}`;
+  const groupA = document.createElement('span');
+  groupA.className = 'code-group';
+  groupA.textContent = account.code.slice(0, groupSize);
+  const groupB = document.createElement('span');
+  groupB.className = 'code-group';
+  groupB.textContent = account.code.slice(groupSize);
 
   const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   icon.setAttribute('class', 'icon');
@@ -165,7 +170,7 @@ function createCodeButton(account) {
   pathEl.setAttribute('d', 'M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2');
   icon.append(rect, pathEl);
 
-  btn.append(display, icon);
+  btn.append(groupA, groupB, icon);
   btn.title = '点击复制';
   btn.setAttribute('aria-label', `复制 ${account.label} 的验证码`);
   btn.dataset.code = account.code;
@@ -429,23 +434,82 @@ els.addForm.addEventListener('submit', async (e) => {
   }
 });
 
+/**
+ * 复制到剪贴板，返回是否成功。
+ *
+ * navigator.clipboard.writeText 要求文档有焦点，在部分环境（IDE 内置浏览器、
+ * 页面未激活时）会抛 NotAllowedError: Document is not focused。
+ * 因此失败后退到 execCommand 兜底；两者都不可用时返回 false，由调用方引导手动复制。
+ */
+async function copyToClipboard(text) {
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // 落到 execCommand 兜底
+    }
+  }
+
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.setAttribute('aria-hidden', 'true');
+    ta.style.position = 'fixed';
+    ta.style.top = '-9999px';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    ta.setSelectionRange(0, text.length);
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 复制失败时自动选中码的文本，用户直接按 Ctrl/Cmd+C 即可。
+ *
+ * 用隐藏 <input> 而不是选中页面上的两个分组：跨元素选区在序列化时会插入
+ * 换行符（实测得到 "454\n684"），复制出去 GitHub 不接受。
+ * input 的值是单一文本节点，选中后复制出来的就是纯 6 位数字。
+ */
+function selectCodeText(codeBtn, code) {
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.value = code;
+  input.readOnly = true;
+  input.setAttribute('aria-hidden', 'true');
+  input.className = 'code-copy-proxy';
+  codeBtn.appendChild(input);
+  input.focus();
+  input.select();
+  input.setSelectionRange(0, code.length);
+  // 失焦后移除，避免残留 DOM；此时用户已完成复制
+  input.addEventListener('blur', () => input.remove(), { once: true });
+}
+
 els.accountList.addEventListener('click', async (e) => {
   const codeBtn = e.target.closest('.code-btn');
   if (codeBtn && !codeBtn.disabled) {
     const code = codeBtn.dataset.code;
     if (!code) return;
-    try {
-      await navigator.clipboard.writeText(code);
+    hideError();
+
+    if (await copyToClipboard(code)) {
       codeBtn.classList.add('copied');
-      const label = codeBtn.querySelector('span');
-      const original = label.textContent;
-      label.textContent = '已复制';
+      codeBtn.title = '已复制';
       setTimeout(() => {
         codeBtn.classList.remove('copied');
-        label.textContent = original;
+        codeBtn.title = '点击复制';
       }, 1200);
-    } catch {
-      showError('复制失败，请手动选择验证码');
+    } else {
+      // 兜底：把纯数字放进隐藏 input 并选中，用户按 Ctrl/Cmd+C 即可
+      selectCodeText(codeBtn, code);
+      showError('自动复制不可用，已为你选中验证码，直接按 Ctrl+C（Mac 上 Cmd+C）复制');
     }
     return;
   }

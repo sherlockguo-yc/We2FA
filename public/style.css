@@ -295,6 +295,23 @@ body {
 .code-btn:disabled { cursor: not-allowed; opacity: 0.6; }
 .code-btn.copied { border-color: var(--accent); }
 
+/* 数字分两组显示，组间间距由 flex gap 提供。
+   刻意不在文本里插空格：手动选中复制时拿到的就是纯 6 位数字。 */
+.code-group { user-select: text; }
+
+/* 复制兜底用的隐藏 input：不可见但可选中，值是纯数字（单一文本节点，复制不带分隔符）。 */
+.code-copy-proxy {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  border: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
 .code-unavailable { font-size: calc(var(--font-size) * 0.9); color: var(--danger); font-family: var(--font); letter-spacing: normal; }
 
 .code-meta { display: flex; align-items: center; gap: var(--space-2); width: 100%; }
