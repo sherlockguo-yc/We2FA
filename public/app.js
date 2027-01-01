@@ -548,4 +548,11 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 
+// PWA：注册 Service Worker（不缓存任何响应，仅满足可安装性）
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js').catch(() => {});
+  });
+}
+
 boot();

@@ -31,14 +31,16 @@ const STATIC_FILES = new Map([
   ['/icons/icon-180.png', { file: 'icons/icon-180.png', type: 'image/png' }],
   ['/icons/icon-192.png', { file: 'icons/icon-192.png', type: 'image/png' }],
   ['/icons/icon-512.png', { file: 'icons/icon-512.png', type: 'image/png' }],
+  ['/icons/icon-maskable-512.png', { file: 'icons/icon-maskable-512.png', type: 'image/png' }],
   ['/favicon.ico', { file: 'icons/favicon.ico', type: 'image/x-icon' }],
-  ['/manifest.webmanifest', { file: 'manifest.webmanifest', type: 'application/manifest+json; charset=utf-8' }]
+  ['/manifest.webmanifest', { file: 'manifest.webmanifest', type: 'application/manifest+json; charset=utf-8' }],
+  ['/sw.js', { file: 'sw.js', type: 'text/javascript; charset=utf-8' }]
 ]);
 
 // 全部响应都带的安全头。CSP 不允许内联脚本与样式，也不允许任何外部资源。
 const SECURITY_HEADERS = {
   'Content-Security-Policy':
-    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; manifest-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; manifest-src 'self'; worker-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
   'X-Content-Type-Options': 'nosniff',
   'X-Frame-Options': 'DENY',
   'Referrer-Policy': 'no-referrer',
